@@ -131,43 +131,67 @@ def get_team_goals(user=Depends(get_current_user)):
 @app.post("/goals")
 def create_goal(body: GoalCreate, user=Depends(get_current_user)):
     require_role(user, "employee")
-    if not is_goal_setting_phase():
-        raise HTTPException(400, "Goal creation only allowed in May (Goal Setting Phase)")
     
+    if not is_goal_setting_phase():
+        raise HTTPException(400, "Goal creation is only allowed during Goal Setting Phase (May)")
+
+    # BRD Validation
     existing = supabase.table("goals").select("id").eq("employee_id", user["id"]).execute()
     if len(existing.data) >= 8:
         raise HTTPException(400, "Maximum 8 goals allowed per employee")
+
     if body.weightage < 10:
         raise HTTPException(400, "Minimum weightage per goal is 10%")
 
-    goal = supabase.table("goals").insert({
+    goal_data = {
         "employee_id": user["id"],
-        **body.dict(exclude_none=True),
+        "thrust_area": body.thrust_area,
+        "title": body.title,
+        "description": body.description,
+        "uom_type": body.uom_type,
+        "target": str(body.target),           # Store as string to handle numbers & dates
+        "deadline": body.deadline,
+        "weightage": int(body.weightage),     # Ensure integer
         "status": "draft",
         "locked": False
-    }).execute()
-    return goal.data[0]
+    }
+
+    try:
+        result = supabase.table("goals").insert(goal_data).execute()
+        if not result.data:
+            raise HTTPException(500, "Failed to insert goal")
+        return result.data[0]
+    except Exception as e:
+        print("Supabase Error:", str(e))   # For your logs
+        raise HTTPException(400, f"Failed to create goal: {str(e)}")
+
 
 @app.post("/goals/submit")
 def submit_goals(user=Depends(get_current_user)):
     require_role(user, "employee")
-    if not is_goal_setting_phase():
-        raise HTTPException(400, "Submission only allowed in May")
     
-    goals = supabase.table("goals").select("*").eq("employee_id", user["id"]).eq("status", "draft").execute()
+    if not is_goal_setting_phase():
+        raise HTTPException(400, "Goal submission only allowed during Goal Setting Phase (May)")
+
+    goals = supabase.table("goals").select("*")\
+        .eq("employee_id", user["id"])\
+        .eq("status", "draft").execute()
+
     if not goals.data:
         raise HTTPException(400, "No draft goals found")
-    if len(goals.data) > 8:
-        raise HTTPException(400, "Maximum 8 goals allowed")
-    total = sum(g["weightage"] or 0 for g in goals.data)
+
+    total = sum(g.get("weightage") or 0 for g in goals.data)
     if total != 100:
         raise HTTPException(400, f"Total weightage must be exactly 100% (currently {total}%)")
-    for g in goals.data:
-        if (g["weightage"] or 0) < 10:
-            raise HTTPException(400, f"Goal '{g['title']}' weightage below 10%")
 
     for g in goals.data:
+        if (g.get("weightage") or 0) < 10:
+            raise HTTPException(400, f"Goal '{g.get('title')}' has weightage below 10%")
+
+    # Update all to submitted
+    for g in goals.data:
         supabase.table("goals").update({"status": "submitted"}).eq("id", g["id"]).execute()
+
     return {"message": "Goals submitted successfully for manager approval"}
 
 # Approve, Rework, Unlock, Share
